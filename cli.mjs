@@ -3,12 +3,14 @@
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
 import { initConfig, loadConfig, normalizeHub, sanitize } from './lib/config.mjs'
 import { HubClient } from './lib/hub-client.mjs'
 import { formatRoster, resultText } from './lib/format.mjs'
 import { runHub } from './hub.mjs'
 import { waitInbox, inboxPath } from './lib/inbox.mjs'
 import { formatJoined, loadJoined, notJoined, removeJoined, saveJoined, waitForMessages } from './lib/session.mjs'
+import { installFiles, removeOldRegistration } from './lib/setup.mjs'
 
 function formatInbox(items) {
   const out = []
@@ -26,6 +28,9 @@ const USAGE = `usage:
   agentlink init [--hub IP[:port]] [--token T]  write ~/.agentlink/config.json
                                          (hub PC: no --token, a new one is made;
                                           other PC: --token <token from the hub PC>)
+  agentlink setup [--hub IP[:port]] [--token T]
+                                         prepare this computer: save the settings and
+                                         install the skill. Connects no agent.
   agentlink hub                          run the hub on this PC
   agentlink list                         show agents on the hub
   agentlink send <to> [text...]          one-off message; without text, reads it from stdin
@@ -123,6 +128,21 @@ async function main([cmd, ...args]) {
         console.log(`token: ${token}`)
         console.log(`On the other PC run: agentlink init --hub <this PC's IP> --token ${token}`)
       }
+      return
+    }
+    case 'setup': {
+      const [{ hub, token }] = options(args, ['hub', 'token'])
+      if (!token && !loadConfig({ requireToken: false }).token) fail('setup needs --token (and --hub): the hub prints both when it is installed')
+      for (const path of installFiles({ home: homedir(), cliPath: fileURLToPath(import.meta.url) })) console.log(`Installed ${path}`)
+      console.log(`Saved ${initConfig({ hub: hub && normalizeHub(hub), token }).path}`)
+      const old = await removeOldRegistration()
+      if (old === 'removed') console.log('Removed the old agentlink MCP server from Claude Code. Sessions already open keep it until they close.')
+      if (old === 'failed') console.log('Could not remove the old agentlink MCP server. Run: claude mcp remove agentlink')
+      const client = await connected({ confirm: false })
+      console.log(`Hub: ${client.url}\n${formatRoster(await client.list(), client.agentId)}`)
+      await client.stop()
+      console.log('\nNo agent was connected. To join from a session, run /agentlink NAME there ($agentlink NAME in Codex).')
+      console.log('\nClaude Code asks before each reply unless you allow it. To allow it, add this to permissions.allow in ~/.claude/settings.json:\n  "Bash(node ~/.agentlink/run.mjs *)"')
       return
     }
     case 'hub':

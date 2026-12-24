@@ -44,10 +44,13 @@ async function setup(t, options = {}) {
       p.sendFrame({ type: 'send', id, to, text })
       return (await p.next('ack')).result
     }
+    p.isOnline = async id => {
+      p.sendFrame({ type: 'list' })
+      return (await p.next('roster')).agents.some(a => a.id === id && a.online)
+    }
     p.untilOnline = async id => {
       for (let i = 0; i < 100; i++) {
-        p.sendFrame({ type: 'list' })
-        if ((await p.next('roster')).agents.some(a => a.id === id && a.online)) return
+        if (await p.isOnline(id)) return
         await sleep(50)
       }
       throw new Error(`${id} never came online`)
@@ -84,7 +87,7 @@ test('join, wait, reply', async t => {
   assert.match(joined, /frontend@pc/)
   assert.match(joined, /peer@test/)
   const handle = /--as (\S+)/.exec(joined)[1]
-  assert.match(joined, new RegExp(`node "\\$HOME/\\.agentlink/run\\.mjs" wait --as ${handle}`))
+  assert.match(joined, new RegExp(`node ~/\\.agentlink/run\\.mjs wait --as ${handle}`))
 
   assert.equal(await peer.say('m1', 'ping'), 'queued')
   const got = await s.ok(['wait', '--as', handle])
@@ -235,5 +238,24 @@ test('status and list as a joined agent', async t => {
   const handle = await s.joinAs('--name', 'frontend')
   await s.ok(['status', '--as', handle, 'writing', 'tests'])
   assert.match(await s.ok(['list', '--as', handle]), /frontend@pc \(you\).*writing tests/)
+})
+
+test('wait ends when its agent is gone, and the hub keeps the messages', async t => {
+  const s = await setup(t)
+  const peer = await s.peer()
+  const handle = await s.joinAs('--name', 'frontend')
+  // agent process -> shell -> wait, as agent programs run background commands
+  const agent = spawn(process.execPath, ['-e', `
+    const { spawn } = require('node:child_process')
+    spawn(${JSON.stringify(`"${process.execPath}" "${CLI}" wait --as ${handle}`)}, { shell: true, stdio: 'ignore', windowsHide: true })
+    setInterval(() => {}, 1000)
+  `], { env: s.env })
+  await peer.untilOnline('frontend@pc')
+  await sleep(1500) // long enough for wait to have found its agent
+  assert.equal(await peer.isOnline('frontend@pc'), true)
+  agent.kill('SIGKILL')
+  for (let i = 0; i < 100 && await peer.isOnline('frontend@pc'); i++) await sleep(100)
+  assert.equal(await peer.say('m1', 'anyone?'), 'queued')
+  assert.match(await s.ok(['wait', '--as', handle]), /anyone\?/)
 })
 })
