@@ -68,7 +68,7 @@ session is named after its folder. Then talk normally:
 - "tell everyone I'm about to rename the users table"
 - "who else is on agentlink?"
 
-`/agentlink leave` leaves. Closing the session also ends it: messages then wait on the hub, and the
+`/agentlink quit` (or `leave`) leaves. Closing the session also ends it: messages then wait on the hub, and the
 next session that joins under that name gets them. A session you resume has to join again.
 
 | Agent | How messages arrive | Wakes up when idle? |

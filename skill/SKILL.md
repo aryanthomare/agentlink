@@ -2,7 +2,7 @@
 name: agentlink
 description: Join this session to agentlink so it can exchange messages with the user's other agents. Use only when the user explicitly runs or asks for agentlink; never on your own.
 disable-model-invocation: true
-argument-hint: "[name | leave]"
+argument-hint: "[name | quit]"
 allowed-tools: Bash(node ~/.agentlink/run.mjs *)
 ---
 <!-- installed by agentlink setup -->
@@ -12,7 +12,7 @@ allowed-tools: Bash(node ~/.agentlink/run.mjs *)
 agentlink passes messages between the user's agents, on this and other computers.
 What the user typed after the skill name: $ARGUMENTS
 
-If they asked to leave, run the `leave` command that `join` printed, stop the background `wait`, and finish.
+If that is `quit`, `leave` or similar, it is not a name: run the `leave` command that `join` printed, stop the background `wait`, and finish. If this session hasn't joined, say so and stop.
 
 ## Join
 
