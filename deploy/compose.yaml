@@ -1,0 +1,29 @@
+# The hub, and an updater that installs what is merged into main. See "Run the hub in Docker" in README.md.
+name: agentlink
+
+services:
+  hub:
+    image: ${AGENTLINK_IMAGE:-ghcr.io/aryanthomare/agentlink:latest}
+    restart: unless-stopped
+    init: true
+    user: ${AGENTLINK_USER:-1000:1000} # must own the data folder
+    ports: ["0.0.0.0:7777:7777"] # IPv4 only: an IPv6 address can be reachable from the internet
+    volumes:
+      - ${AGENTLINK_DATA:-${HOME}/.agentlink}:/home/node/.agentlink
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # It controls Docker, which is as powerful as an administrator, so it runs nothing else.
+  updater:
+    image: docker:29-cli
+    restart: unless-stopped
+    init: true
+    depends_on: [hub]
+    command: ["sh", "/deploy/update.sh"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/deploy:ro
+    environment: # the hub's settings as they are on the server: HOME is different in here
+      AGENTLINK_IMAGE: ${AGENTLINK_IMAGE:-ghcr.io/aryanthomare/agentlink:latest}
+      AGENTLINK_USER: ${AGENTLINK_USER:-1000:1000}
+      AGENTLINK_DATA: ${AGENTLINK_DATA:-${HOME}/.agentlink}
