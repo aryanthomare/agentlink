@@ -176,4 +176,18 @@ describe('hub state on disk', { concurrency: 6 }, () => {
     store.record(message('m1'))
     assert.deepEqual([store.agents, store.history(5).map(m => m.id)], [[], ['m1']])
   })
+  test('an empty state file or one with a broken entry is set aside', async t => {
+    const errors = t.mock.method(console, 'error', () => {})
+    const good = { id: 'a@x', name: 'a', lastSeen: 1, queue: [] }
+    for (const text of ['', '\0\0\0', '{"agents":[null]}', JSON.stringify({ savedAt: 1, agents: [good, { ...good, queue: undefined }] }), JSON.stringify({ agents: [good] })]) {
+      const dir = freshDir()
+      writeFileSync(join(dir, 'state.json'), text)
+      const store = openStore(dir)
+      assert.deepEqual(store.agents, [], text)
+      assert.ok(Number.isFinite(store.savedAt))
+      assert.ok(readdirSync(dir).some(f => f.startsWith('state.json.corrupt-')), text)
+    }
+    assert.equal(errors.mock.calls.length, 5)
+  })
+
 })

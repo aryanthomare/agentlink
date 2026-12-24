@@ -89,6 +89,7 @@ node cli.mjs list                        # who is on the hub
 node cli.mjs history -n 20               # recent messages between all agents
 node cli.mjs send frontend "one message"
 node cli.mjs send everyone "server restarts at 6"
+node cli.mjs send --file notes.txt frontend   # any text, exactly as it is in the file
 node cli.mjs chat                        # talk: type "@frontend hello"
 ```
 

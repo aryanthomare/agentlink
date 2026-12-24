@@ -29,6 +29,8 @@ async function helper(t, body, { command } = {}) {
     if (i > 100) throw new Error(`helper never came online: ${stderr}`)
     await sleep(50)
   }
+  peer.port = hub.port
+  peer.log = () => stderr
   peer.say = async (id, text, reply_to) => {
     peer.sendFrame({ type: 'send', id, to: 'helper', text, ...(reply_to ? { reply_to } : {}) })
     await peer.next('ack')
@@ -80,6 +82,24 @@ describe('on-message', { concurrency: 5 }, () => {
     const peer = await helper(t, "process.stdout.write('é'.repeat(20000) + 'x')")
     await peer.say('m1', 'go')
     assert.equal((await peer.next('message', 8000)).text, 'é'.repeat(16384))
+  })
+
+  test('output that is not text still fits the limit', async t => {
+    const peer = await helper(t, 'process.stdout.write(Buffer.alloc(20000, 0xff))')
+    await peer.say('m1', 'go')
+    assert.equal((await peer.next('message', 8000)).text, '\uFFFD'.repeat(10922))
+  })
+
+  test('the log says when a reply could not be sent', async t => {
+    const peer = await helper(t, "setTimeout(() => console.log('late'), 600)")
+    const asker = await connect(peer.port, { token: 'tok', name: 'asker' })
+    asker.sendFrame({ type: 'send', id: 'm1', to: 'helper', text: 'hi' })
+    await asker.next('ack')
+    asker.sendFrame({ type: 'leave' })
+    await asker.closed
+    for (let i = 0; i < 100 && !peer.log().includes('asker@test:'); i++) await sleep(50)
+    assert.match(peer.log(), /asker@test: reply not sent: No agent named/)
+    assert.doesNotMatch(peer.log(), /asker@test: replied/)
   })
 
   test('a command path with spaces works', async t => {

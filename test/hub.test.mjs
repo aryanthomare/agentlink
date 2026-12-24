@@ -419,3 +419,12 @@ test('history limit is clamped', async () => {
   assert.equal((await history(sender, 'abc')).length, 50)
   assert.equal((await history(sender, '99999')).length, 60)
 })
+
+test('frame types that match built-in object properties are bad frames, not a crash', async () => {
+  for (const type of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+    const c = await raw()
+    c.sendFrame(`{"type":"${type}"}`)
+    assert.equal((await c.next('error')).code, 'bad_frame')
+  }
+  await join({ name: 'still-up' })
+})

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // agentlink CLI: run the hub, set up a device, and everything an agent or a person does on the hub.
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -37,7 +38,7 @@ for an agent session (the agentlink skill runs these):
   agentlink join [--name N] [--kind K]   join as an agent; prints a handle for the commands below
   agentlink wait --as HANDLE [--timeout SECONDS]
                                          wait for messages, print them and exit
-  agentlink send --as HANDLE [--reply-to MSG_ID] <to> [text...]
+  agentlink send --as HANDLE [--reply-to MSG_ID] [--file PATH] <to> [text...]
   agentlink list --as HANDLE
   agentlink status --as HANDLE <text...> what you are working on
   agentlink leave --as HANDLE            leave and forget waiting messages`
@@ -96,6 +97,14 @@ async function connected(opts, hint = 'is the hub running, and is the IP/port ri
     client.start()
   })
   return client
+}
+
+function readText(path) {
+  try {
+    return readFileSync(path, 'utf8').replace(/^\uFEFF/, '').replace(/\r?\n$/, '')
+  } catch (err) {
+    return fail(`could not read ${path}: ${err.message}`)
+  }
 }
 
 /** Text from standard input, without the line break a heredoc or echo adds at the end. */
@@ -223,9 +232,9 @@ async function main([cmd, ...args]) {
       return
     }
     case 'send': {
-      const [{ as: handle, 'reply-to': reply_to }, [to, ...words]] = options(args, ['as', 'reply-to'])
-      if (!to) fail('usage: agentlink send [--as HANDLE] [--reply-to MSG_ID] <to> [text...]')
-      const text = words.length || process.stdin.isTTY ? words.join(' ') : await readStdin()
+      const [{ as: handle, 'reply-to': reply_to, file }, [to, ...words]] = options(args, ['as', 'reply-to', 'file'])
+      if (!to || (file && words.length)) fail('usage: agentlink send [--as HANDLE] [--reply-to MSG_ID] [--file PATH] <to> [text...]')
+      const text = file ? readText(file) : words.length || process.stdin.isTTY ? words.join(' ') : await readStdin()
       if (!text) fail('nothing to send: put the text after the name, or on standard input')
       const client = await connected({ handle, confirm: false })
       if (to === EVERYONE) {
