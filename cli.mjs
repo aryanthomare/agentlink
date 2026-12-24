@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 // agentlink CLI: set up config, run the hub, and send/list/listen from a terminal.
+import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import { createInterface } from 'node:readline'
-import { initConfig, loadConfig, normalizeHub } from './lib/config.mjs'
+import { initConfig, loadConfig, normalizeHub, sanitize } from './lib/config.mjs'
 import { HubClient } from './lib/hub-client.mjs'
 import { formatRoster, resultText } from './lib/format.mjs'
 import { runHub } from './hub.mjs'
 import { waitInbox, inboxPath } from './lib/inbox.mjs'
+import { formatJoined, loadJoined, notJoined, removeJoined, saveJoined, waitForMessages } from './lib/session.mjs'
 
-function formatBatch(items) {
+function formatInbox(items) {
   const out = []
   const n = items.filter(i => i.id).length
   if (n) out.push(`agentlink: ${n} new message${n === 1 ? '' : 's'}`)
@@ -25,36 +28,80 @@ const USAGE = `usage:
                                           other PC: --token <token from the hub PC>)
   agentlink hub                          run the hub on this PC
   agentlink list                         show agents on the hub
-  agentlink send <to> <text...>          one-off message (replies go to "cli"; see chat)
-  agentlink wait <inbox id>              (for Claude desktop sessions) wait for messages,
-                                         print them and exit
+  agentlink send <to> [text...]          one-off message; without text, reads it from stdin
   agentlink chat                         talk from this terminal: type "@name message";
-                                         incoming messages are printed. Ctrl-C to quit`
+                                         incoming messages are printed. Ctrl-C to quit
+
+for an agent session (the agentlink skill runs these):
+  agentlink join [--name N] [--kind K]   join as an agent; prints a handle for the commands below
+  agentlink wait --as HANDLE [--timeout SECONDS]
+                                         wait for messages, print them and exit
+  agentlink send --as HANDLE [--reply-to MSG_ID] <to> [text...]
+  agentlink list --as HANDLE
+  agentlink status --as HANDLE <text...> what you are working on
+  agentlink leave --as HANDLE            leave and forget waiting messages`
 
 const fail = msg => {
   console.error(msg)
   process.exit(1)
 }
 
-async function connected({ confirm = true } = {}) {
-  let config
-  try { config = loadConfig() } catch (err) { fail(err.message) }
-  const client = new HubClient({
-    url: config.hub,
-    token: config.token,
-    name: process.env.AGENTLINK_NAME ? config.name : 'cli',
-    machine: config.machine,
-    kind: 'cli',
-    confirm,
+/**
+ * Options come before the first plain word; everything after it is left alone, so message text
+ * such as "use --as here" is never read as an option.
+ */
+function options(args, names) {
+  const found = {}
+  let i = 0
+  for (; args[i]?.startsWith('--'); i += 2) {
+    const name = args[i].slice(2)
+    if (!names.includes(name)) fail(`unknown option ${args[i]}`)
+    if (args[i + 1] === undefined) fail(`${args[i]} needs a value`)
+    found[name] = args[i + 1]
+  }
+  return [found, args.slice(i)]
+}
+
+function config() {
+  try { return loadConfig() } catch (err) { return fail(err.message) }
+}
+
+function joinedAs(handle) {
+  try { return loadJoined(homedir(), handle) } catch (err) { return fail(err.message) }
+}
+
+/** A client that isn't connected yet. With a handle it acts as that joined agent. */
+function newClient({ handle, ...opts } = {}) {
+  const { hub, token, name, machine } = config()
+  const who = handle
+    ? { ...joinedAs(handle), role: 'command' }
+    : { name: process.env.AGENTLINK_NAME ? name : 'cli', machine, kind: 'cli' }
+  const client = new HubClient({ url: hub, token, ...who, ...opts })
+  client.once('fatal', err => {
+    if (err.code !== 'not_joined') return
+    removeJoined(homedir(), handle)
+    err.message = notJoined(handle).message
   })
+  return client
+}
+
+async function connected(opts) {
+  const client = newClient(opts)
   const timeoutMs = Number(process.env.AGENTLINK_CONNECT_TIMEOUT_MS) || 5000
   await new Promise(resolve => {
-    const timer = setTimeout(() => fail(`hub unreachable at ${config.hub} (is the hub running, and is the IP/port right?)`), timeoutMs)
+    const timer = setTimeout(() => fail(`hub unreachable at ${client.url} (is the hub running, and is the IP/port right?)`), timeoutMs)
     client.once('welcome', () => { clearTimeout(timer); resolve() })
     client.once('fatal', err => fail(err.message))
     client.start()
   })
   return client
+}
+
+/** Text from standard input, without the line break a heredoc or echo adds at the end. */
+async function readStdin() {
+  const chunks = []
+  for await (const chunk of process.stdin) chunks.push(chunk)
+  return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '')
 }
 
 async function main([cmd, ...args]) {
@@ -81,17 +128,52 @@ async function main([cmd, ...args]) {
     case 'hub':
       await runHub()
       return
+    case 'join': {
+      const [opts, rest] = options(args, ['name', 'kind'])
+      if (rest.length) fail('usage: agentlink join [--name N] [--kind K]')
+      const { name: folder, machine } = config()
+      const wanted = sanitize(opts.name, folder)
+      const record = { name: wanted, machine, kind: sanitize(opts.kind, 'agent'), session: randomUUID() }
+      const client = await connected({ ...record, role: 'join' })
+      const id = client.agentId
+      const roster = formatRoster(await client.list(), id)
+      await client.stop()
+      const handle = saveJoined(homedir(), { ...record, name: id.split('@')[0] })
+      console.log(formatJoined({ id, handle, wanted, roster }))
+      return
+    }
+    case 'leave': {
+      const [{ as: handle }] = options(args, ['as'])
+      if (!handle) fail('usage: agentlink leave --as HANDLE')
+      const client = await connected({ handle })
+      await client.leave()
+      removeJoined(homedir(), handle)
+      console.log('Left agentlink.')
+      return
+    }
+    case 'status': {
+      const [{ as: handle }, words] = options(args, ['as'])
+      if (!handle || !words.length) fail('usage: agentlink status --as HANDLE <text...>')
+      const client = await connected({ handle })
+      client.setStatus(words.join(' '))
+      await client.stop()
+      console.log('Status updated.')
+      return
+    }
     case 'list': {
-      const client = await connected({ confirm: false })
+      const [{ as: handle }] = options(args, ['as'])
+      const client = await connected({ handle, confirm: false })
       console.log(formatRoster(await client.list(), client.agentId))
       await client.stop()
       return
     }
     case 'send': {
-      const [to, ...words] = args
-      if (!to || !words.length) fail('usage: agentlink send <to> <text...>')
-      const client = await connected({ confirm: false })
-      const result = await client.send({ to, text: words.join(' ') })
+      const [{ as: handle, 'reply-to': reply_to }, [to, ...words]] = options(args, ['as', 'reply-to'])
+      if (!to) fail('usage: agentlink send [--as HANDLE] [--reply-to MSG_ID] <to> [text...]')
+      const text = words.length || process.stdin.isTTY ? words.join(' ') : await readStdin()
+      if (!text) fail('nothing to send: put the text after the name, or on standard input')
+      const client = await connected({ handle, confirm: false })
+      const result = await client.send({ to, text, reply_to })
       const known = result === 'unknown_agent' || result === 'ambiguous' ? await client.list().catch(() => []) : []
       const line = resultText(result, to, known)
       await client.stop()
@@ -100,10 +182,19 @@ async function main([cmd, ...args]) {
       return
     }
     case 'wait': {
+      if (args[0]?.startsWith('--')) {
+        const [{ as: handle, timeout }] = options(args, ['as', 'timeout'])
+        if (!handle) fail('usage: agentlink wait --as HANDLE [--timeout SECONDS]')
+        const timeoutMs = timeout === undefined ? undefined : Number(timeout) * 1000
+        if (timeoutMs !== undefined && !(timeoutMs > 0 && timeoutMs <= 86400000)) fail('--timeout needs a number of seconds')
+        const client = newClient({ handle, role: 'wait', confirm: 'manual' })
+        await waitForMessages({ client, handle, timeoutMs })
+        return
+      }
       if (!args[0]) fail('usage: agentlink wait <inbox id>  (the agentlink tool instructions give the exact command)')
       try {
         const path = /^\d+$/.test(args[0]) ? inboxPath(args[0]) : args[0]
-        const items = await waitInbox(path, batch => console.log(formatBatch(batch)))
+        const items = await waitInbox(path, batch => console.log(formatInbox(batch)))
         if (!items.length) console.log('agentlink: a newer wait command took over. Nothing to do; do not start another one.')
       } catch (err) {
         fail(err.message)
