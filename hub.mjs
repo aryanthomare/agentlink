@@ -6,7 +6,7 @@ import { networkInterfaces } from 'node:os'
 import { WebSocketServer } from 'ws'
 import { loadConfig, sanitize } from './lib/config.mjs'
 import { isMain } from './lib/format.mjs'
-import { CLOSE, DEFAULT_PORT, MAX_TEXT_BYTES, QUEUE_LIMIT, agentId, parseFrame } from './lib/protocol.mjs'
+import { CLOSE, DEFAULT_PORT, EVERYONE, MAX_TEXT_BYTES, QUEUE_LIMIT, agentId, parseFrame } from './lib/protocol.mjs'
 
 const tokenMatches = (given, expected) => {
   const a = Buffer.from(String(given).trim())
@@ -14,9 +14,9 @@ const tokenMatches = (given, expected) => {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
-export async function createHub({ token, port = DEFAULT_PORT, host = '0.0.0.0', pingMs = 20000, helloMs = 5000 } = {}) {
+export async function createHub({ token, port = DEFAULT_PORT, host = '0.0.0.0', pingMs = 20000, helloMs = 5000, holdMs = 120000 } = {}) {
   if (!token) throw new Error('createHub: token is required')
-  /** id -> { id, name, kind, summary, online, since, ws, queue } */
+  /** id -> { id, name, kind, summary, online, since, ws, queue, inflight, session, joined, lastSeen } */
   const agents = new Map()
   const wss = new WebSocketServer({ port, host, maxPayload: 1024 * 1024 })
   await once(wss, 'listening')
@@ -48,26 +48,60 @@ export async function createHub({ token, port = DEFAULT_PORT, host = '0.0.0.0', 
     const name = sanitize(frame.name, 'agent')
     const id = agentId(name, sanitize(frame.machine, 'host'))
     const existing = agents.get(id)
-    if (existing && isLive(existing)) {
-      // Same client process reconnecting (e.g. after a Wi-Fi blip) before we noticed the old socket died.
-      const sameSession = typeof frame.session === 'string' && frame.session !== '' && frame.session === existing.session
-      if (!sameSession) return reject(ws, 'name_taken', `${id} is already connected`, CLOSE.NAME_TAKEN)
-      existing.ws.terminate()
+    const { role } = frame
+    if (role === 'wait' || role === 'command') {
+      if (!existing?.joined || existing.session !== frame.session) {
+        return reject(ws, 'not_joined', `${id} is not joined with this key`, CLOSE.NOT_JOINED)
+      }
+      ws.agent = existing
+      existing.lastSeen = Date.now()
+      if (role === 'wait') goOnline(existing, ws)
+      sendJson(ws, { type: 'welcome', agent_id: id })
+      if (role === 'wait') flush(existing)
+      return
     }
-    const entry = existing ?? { id, name, queue: [], inflight: new Map() }
-    requeueInflight(entry)
+    const sameSession = existing && typeof frame.session === 'string' && frame.session !== '' && frame.session === existing.session
+    if (name === EVERYONE || (existing && !sameSession && inUse(existing))) {
+      return reject(ws, 'name_taken', `${id} is already taken`, CLOSE.NAME_TAKEN)
+    }
+    const entry = existing ?? { id, name, queue: [], inflight: new Map(), online: false, ws: null, since: new Date().toISOString() }
     Object.assign(entry, {
       kind: frame.kind,
       session: typeof frame.session === 'string' ? frame.session : undefined,
       summary: frame.summary ?? entry.summary ?? '',
-      online: true,
-      since: new Date().toISOString(),
-      ws,
+      joined: role === 'join',
+      lastSeen: Date.now(),
     })
     agents.set(id, entry)
     ws.agent = entry
+    // Same client process reconnecting (e.g. after a Wi-Fi blip) before we noticed the old socket died.
+    if (role !== 'join') goOnline(entry, ws)
     sendJson(ws, { type: 'welcome', agent_id: id })
+    if (role !== 'join') flush(entry)
+  }
+
+  // A joined agent has no connection between two waits, so its name stays reserved for a while.
+  const inUse = entry => isLive(entry) || (entry.joined && Date.now() - entry.lastSeen < holdMs)
+
+  /** Make ws the connection that receives this agent's messages. */
+  const goOnline = (entry, ws) => {
+    const old = entry.ws
+    requeueInflight(entry)
+    Object.assign(entry, { online: true, since: new Date().toISOString(), ws })
+    if (!old) return
+    if (entry.joined) reject(old, 'replaced', 'a newer wait took over', CLOSE.REPLACED)
+    else old.terminate()
+  }
+  const flush = entry => {
     for (const msg of entry.queue.splice(0)) deliver(entry, msg)
+  }
+
+  const handleLeave = ws => {
+    const entry = ws.agent
+    if (agents.get(entry.id) === entry) agents.delete(entry.id)
+    sendJson(ws, { type: 'left' })
+    if (entry.ws && entry.ws !== ws) reject(entry.ws, 'left', `${entry.id} left`, CLOSE.LEFT)
+    ws.close()
   }
 
   // Delivered-but-unconfirmed messages go back to the front of the queue, oldest first.
@@ -126,6 +160,7 @@ export async function createHub({ token, port = DEFAULT_PORT, host = '0.0.0.0', 
         case 'list': return sendJson(ws, { type: 'roster', agents: roster() })
         case 'status': ws.agent.summary = frame.summary; return
         case 'received': ws.agent.inflight.delete(frame.id); return
+        case 'leave': return handleLeave(ws)
         default: return reject(ws, 'bad_frame', 'already said hello', CLOSE.BAD_FRAME)
       }
     })
@@ -133,6 +168,7 @@ export async function createHub({ token, port = DEFAULT_PORT, host = '0.0.0.0', 
     ws.on('close', () => {
       clearTimeout(helloTimer)
       const entry = ws.agent
+      if (entry) entry.lastSeen = Date.now()
       if (entry && entry.ws === ws) {
         entry.online = false
         entry.ws = null

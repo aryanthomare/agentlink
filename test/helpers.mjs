@@ -63,10 +63,10 @@ export function open(port) {
 }
 
 /** Open + hello + wait for welcome. */
-export async function connect(port, { token, name, machine = 'test', kind = 'test', summary } = {}) {
+export async function connect(port, { token, name, machine = 'test', kind = 'test', summary, role, session } = {}) {
   const c = open(port)
   await c.opened
-  c.sendFrame({ type: 'hello', v: 1, token, name, machine, kind, ...(summary ? { summary } : {}) })
+  c.sendFrame({ type: 'hello', v: 1, token, name, machine, kind, ...(summary ? { summary } : {}), ...(role ? { role, session } : {}) })
   c.welcome = await c.next('welcome')
   return c
 }

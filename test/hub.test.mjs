@@ -19,7 +19,7 @@ const raw = async () => {
 }
 
 beforeEach(async () => {
-  hub = await createHub({ token: TOKEN, port: 0, pingMs: 200, helloMs: 200 })
+  hub = await createHub({ token: TOKEN, port: 0, pingMs: 200, helloMs: 200, holdMs: 100 })
 })
 afterEach(async () => {
   for (const c of conns.splice(0)) c.ws.terminate()
@@ -224,4 +224,120 @@ test('takeover redelivers unconfirmed messages', async () => {
   fresh.sendFrame(hello)
   await fresh.next('welcome')
   assert.equal((await fresh.next('message')).id, 'r3')
+})
+
+// --- joined agents: a saved key instead of a live connection ---------------------------
+const as = (role, session = 'k1', name = 'frontend') => join({ name, role, session })
+const joinAs = async (session, name) => { const c = await as('join', session, name); await c.close() }
+const refused = async (role, session, name = 'frontend') => {
+  const c = await raw()
+  c.sendFrame({ type: 'hello', v: 1, token: TOKEN, name, machine: 'test', kind: 'test', role, session })
+  const { code } = await c.next('error')
+  return { code, close: (await c.closed).code, messages: c.buffer.filter(f => f.type === 'message').length }
+}
+const rosterIds = async c => {
+  c.sendFrame({ type: 'list' })
+  return (await c.next('roster')).agents.map(a => a.id)
+}
+
+test('a joined agent can send while it waits', async () => {
+  await joinAs('k1')
+  const wait = await as('wait')
+  const peer = await join({ name: 'peer' })
+  const command = await as('command')
+  command.sendFrame({ type: 'send', id: 'c1', to: 'peer', text: 'hi' })
+  assert.equal((await command.next('ack')).result, 'delivered')
+  assert.equal((await peer.next('message')).from, 'frontend@test')
+  await command.close()
+  peer.sendFrame({ type: 'send', id: 'p1', to: 'frontend', text: 'yo' })
+  assert.equal((await peer.next('ack')).result, 'delivered')
+  assert.equal((await wait.next('message')).id, 'p1')
+})
+
+test('messages sent between waits are kept', async () => {
+  await joinAs('k1')
+  const peer = await join({ name: 'peer' })
+  peer.sendFrame({ type: 'send', id: 'p1', to: 'frontend', text: 'yo' })
+  assert.equal((await peer.next('ack')).result, 'queued')
+  assert.equal((await (await as('wait')).next('message')).id, 'p1')
+})
+
+test('command connections receive nothing', async () => {
+  await joinAs('k1')
+  const peer = await join({ name: 'peer' })
+  peer.sendFrame({ type: 'send', id: 'p1', to: 'frontend', text: 'yo' })
+  await peer.next('ack')
+  const command = await as('command')
+  await sleep(100)
+  assert.equal(command.buffer.length, 0)
+})
+
+test('a wrong key is refused', async () => {
+  await joinAs('k1')
+  for (const role of ['wait', 'command']) {
+    assert.deepEqual(await refused(role, 'other'), { code: 'not_joined', close: 4005, messages: 0 })
+    assert.equal((await refused(role, 'k1', 'nobody')).code, 'not_joined')
+  }
+})
+
+test('a joined name is held, then freed', async () => {
+  await joinAs('k1')
+  assert.equal((await refused('join', 'k2')).code, 'name_taken')
+  assert.equal((await refused(undefined, undefined)).code, 'name_taken')
+  await sleep(200)
+  await joinAs('k2')
+})
+
+test('a joined name stays taken while it waits', async () => {
+  await joinAs('k1')
+  await as('wait')
+  await sleep(200)
+  assert.equal((await refused('join', 'k2')).code, 'name_taken')
+})
+
+test('the previous owner is locked out', async () => {
+  await joinAs('k1')
+  await sleep(200)
+  await joinAs('k2')
+  const peer = await join({ name: 'peer' })
+  peer.sendFrame({ type: 'send', id: 'p1', to: 'frontend', text: 'for the new owner' })
+  await peer.next('ack')
+  assert.deepEqual(await refused('wait', 'k1'), { code: 'not_joined', close: 4005, messages: 0 })
+  assert.equal((await (await as('wait', 'k2')).next('message')).id, 'p1')
+})
+
+test('a newer wait replaces an older one', async () => {
+  await joinAs('k1')
+  const older = await as('wait')
+  const newer = await as('wait')
+  assert.equal((await older.next('error')).code, 'replaced')
+  assert.equal((await older.closed).code, 4006)
+  const peer = await join({ name: 'peer' })
+  peer.sendFrame({ type: 'send', id: 'p1', to: 'frontend', text: 'yo' })
+  assert.equal((await peer.next('ack')).result, 'delivered')
+  assert.equal((await newer.next('message')).id, 'p1')
+})
+
+test('leave forgets the agent', async () => {
+  await joinAs('k1')
+  const wait = await as('wait')
+  const command = await as('command')
+  command.sendFrame({ type: 'leave' })
+  await command.next('left')
+  assert.equal((await wait.next('error')).code, 'left')
+  assert.equal((await wait.closed).code, 4007)
+  await command.closed
+  await sleep(30)
+  assert.deepEqual(await rosterIds(await join({ name: 'peer' })), ['peer@test'])
+  await joinAs('k2') // free at once
+})
+
+test("everyone can't be used as a name", async () => {
+  assert.equal((await refused(undefined, undefined, 'everyone')).code, 'name_taken')
+  assert.equal((await refused('join', 'k1', 'Everyone')).code, 'name_taken')
+})
+
+test('an unknown role or a role without a key is a bad frame', async () => {
+  assert.equal((await refused('boss', 'k1')).code, 'bad_frame')
+  assert.equal((await refused('join', undefined)).code, 'bad_frame')
 })

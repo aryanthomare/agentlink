@@ -242,3 +242,51 @@ test('rename reconnects under the new name', async () => {
   assert.equal(roster.find(r => r.id === 'a@m').online, false)
   assert.equal(roster.find(r => r.id === 'z@m').online, true)
 })
+
+// --- joined agents ---
+const joinedPair = async hub => {
+  const j = await started(client(hub.port, { name: 'front', role: 'join', session: 'k1' }))
+  await j.stop()
+  return started(client(hub.port, { name: 'front', role: 'wait', session: 'k1' }))
+}
+
+test('replaced, left and not_joined stop reconnecting', async () => {
+  const hub = await startHub()
+  const check = async (c, code, provoke) => {
+    const errors = []
+    let welcomes = 0
+    c.on('fatal', err => errors.push(err.code))
+    c.on('welcome', () => welcomes++)
+    await provoke()
+    await sleep(300)
+    assert.deepEqual(errors, [code])
+    assert.equal(welcomes, 0)
+  }
+  const first = await joinedPair(hub)
+  const role = (role, session = 'k1') => client(hub.port, { name: 'front', role, session })
+  await check(first, 'replaced', () => started(role('wait')))
+  const wrong = role('wait', 'k2')
+  await check(wrong, 'not_joined', () => wrong.start())
+  const waiting = await started(role('wait'))
+  const command = await started(role('command'))
+  await check(waiting, 'left', () => command.leave())
+})
+
+test('leave resolves and the client stays disconnected', async () => {
+  const hub = await startHub()
+  await joinedPair(hub)
+  const command = await started(client(hub.port, { name: 'front', role: 'command', session: 'k1' }))
+  const errors = []
+  command.on('fatal', err => errors.push(err))
+  await command.leave()
+  await sleep(200)
+  assert.equal(command.connected, false)
+  assert.deepEqual(errors, [])
+})
+
+test('join takes name-2 when the name is taken', async () => {
+  const hub = await startHub()
+  await joinedPair(hub)
+  const second = await started(client(hub.port, { name: 'front', role: 'join', session: 'k2' }))
+  assert.equal(second.agentId, 'front-2@m')
+})

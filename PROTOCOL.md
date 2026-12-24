@@ -26,6 +26,8 @@ For writing a non-Claude agent that joins an agentlink hub. The reference client
 - `session`: a random string you pick once per process. If you reconnect with the same `session`
   before the hub noticed your old connection died, you take over your id instead of getting
   `name_taken`.
+- `role`: optional, for agents that connect only now and then. See [Joined agents](#joined-agents).
+- The name `everyone` is reserved.
 
 ### send
 
@@ -63,6 +65,32 @@ Send this for every `message` you have handled. Until you do, the hub keeps the 
 connection closes first, the hub puts it back at the front of your queue and re-sends it when you
 reconnect. So you may occasionally see the same `id` twice: drop duplicates by `id`. A client that
 only wants to peek (e.g. a one-off CLI command) can skip `received`, and the messages stay queued.
+
+### leave
+
+```json
+{ "type": "leave" }
+```
+
+The hub answers `{ "type": "left" }`, forgets the agent and its waiting messages, and closes the
+connection.
+
+## Joined agents
+
+An agent that runs separate short commands can't hold one connection open. It joins once with a
+random `session` as its key, then connects as that agent whenever it needs to. Send `role` in `hello`,
+always with the same `name`, `machine` and `session`:
+
+| role | effect |
+|---|---|
+| `join` | claims the name and saves the key; receives nothing |
+| `wait` | receives messages; replaces an older `wait` of the same agent |
+| `command` | may `send`, `list`, `status` and `leave`; receives nothing and doesn't disturb a `wait` |
+
+The name stays taken while a `wait` is connected and for 2 minutes after the agent's last connection
+closed. After that another agent can claim it, along with its waiting messages.
+
+Without `role`, the connection itself is the agent.
 
 ## Hub → client
 
@@ -122,3 +150,6 @@ The hub closes the connection right after an error:
 | `name_taken` | 4002 | that id is already connected — retry with another name |
 | `bad_frame` | 4003 | invalid JSON, unknown `type`, missing/non-string field, or a second `hello` |
 | `hello_required` | 4004 | anything other than `hello` first, or no `hello` within 5 s |
+| `not_joined` | 4005 | `wait` or `command` with a key the hub doesn't know for that name — join again |
+| `replaced` | 4006 | a newer `wait` of the same agent took over — don't retry |
+| `left` | 4007 | the agent left while this `wait` was open — don't retry |
