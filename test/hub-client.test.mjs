@@ -231,18 +231,6 @@ test('manual confirm: a confirm made while offline is sent when the hub re-sends
   await raw.close()
 })
 
-test('rename reconnects under the new name', async () => {
-  const hub = await startHub()
-  const a = await started(client(hub.port, { name: 'a' }))
-  const o = await started(client(hub.port, { name: 'o' }))
-  const welcomed = once(a, 'welcome')
-  a.rename('z')
-  assert.equal((await welcomed)[0], 'z@m')
-  const roster = await o.list()
-  assert.equal(roster.find(r => r.id === 'a@m').online, false)
-  assert.equal(roster.find(r => r.id === 'z@m').online, true)
-})
-
 // --- joined agents ---
 const joinedPair = async hub => {
   const j = await started(client(hub.port, { name: 'front', role: 'join', session: 'k1' }))

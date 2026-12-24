@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// agentlink CLI: set up config, run the hub, and send/list/listen from a terminal.
+// agentlink CLI: run the hub, set up a device, and everything an agent or a person does on the hub.
 import { randomUUID } from 'node:crypto'
 import { homedir, userInfo } from 'node:os'
 import { createInterface } from 'node:readline'
@@ -10,22 +10,9 @@ import { formatRoster, resultText } from './lib/format.mjs'
 import { lanUrls, runHub } from './hub.mjs'
 import { DEFAULT_PORT, EVERYONE } from './lib/protocol.mjs'
 import { runOnMessage } from './lib/on-message.mjs'
-import { waitInbox, inboxPath } from './lib/inbox.mjs'
 import { formatHistory, formatJoined, loadJoined, notJoined, removeJoined, saveJoined, waitForMessages } from './lib/session.mjs'
 import { installService } from './lib/service.mjs'
 import { installFiles, removeOldRegistration, runProgram } from './lib/setup.mjs'
-
-function formatInbox(items) {
-  const out = []
-  const n = items.filter(i => i.id).length
-  if (n) out.push(`agentlink: ${n} new message${n === 1 ? '' : 's'}`)
-  for (const i of items) {
-    if (i.notice) out.push('', `<<< notice from agentlink >>>`, i.notice, '<<< end >>>')
-    else out.push('', `<<< message from ${i.from} · msg_id ${i.id}${i.reply_to ? ` · reply_to ${i.reply_to}` : ''} >>>`, i.text, '<<< end >>>')
-  }
-  out.push('', 'Handle these under the agentlink rules (answer with send_message, to = the sender, reply_to = the msg_id), then start this same wait command again in the background so you keep receiving messages.')
-  return out.join('\n')
-}
 
 const USAGE = `usage:
   agentlink init [--hub IP[:port]] [--token T]  write ~/.agentlink/config.json
@@ -257,23 +244,12 @@ async function main([cmd, ...args]) {
       return
     }
     case 'wait': {
-      if (args[0]?.startsWith('--')) {
-        const [{ as: handle, timeout }] = options(args, ['as', 'timeout'])
-        if (!handle) fail('usage: agentlink wait --as HANDLE [--timeout SECONDS]')
-        const timeoutMs = timeout === undefined ? undefined : Number(timeout) * 1000
-        if (timeoutMs !== undefined && !(timeoutMs > 0 && timeoutMs <= 86400000)) fail('--timeout needs a number of seconds')
-        const client = newClient({ handle, role: 'wait', confirm: 'manual' })
-        await waitForMessages({ client, handle, timeoutMs })
-        return
-      }
-      if (!args[0]) fail('usage: agentlink wait <inbox id>  (the agentlink tool instructions give the exact command)')
-      try {
-        const path = /^\d+$/.test(args[0]) ? inboxPath(args[0]) : args[0]
-        const items = await waitInbox(path, batch => console.log(formatInbox(batch)))
-        if (!items.length) console.log('agentlink: a newer wait command took over. Nothing to do; do not start another one.')
-      } catch (err) {
-        fail(err.message)
-      }
+      const [{ as: handle, timeout }] = options(args, ['as', 'timeout'])
+      if (!handle) fail('usage: agentlink wait --as HANDLE [--timeout SECONDS]')
+      const timeoutMs = timeout === undefined ? undefined : Number(timeout) * 1000
+      if (timeoutMs !== undefined && !(timeoutMs > 0 && timeoutMs <= 86400000)) fail('--timeout needs a number of seconds')
+      const client = newClient({ handle, role: 'wait', confirm: 'manual' })
+      await waitForMessages({ client, handle, timeoutMs })
       return
     }
     case 'chat':

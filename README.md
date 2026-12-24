@@ -1,188 +1,143 @@
 # agentlink
 
-Let Claude Code sessions on different PCs on the same Wi‑Fi — even signed into different
-Claude accounts — see each other and send messages that pop straight into the other session.
+Let coding agents on different computers on your home network send each other messages. Works with
+Claude Code, OpenCode, Codex, and any script.
 
 ```
-PC A                                   PC B
-claude (frontend) ─┐                ┌─ claude (api)
-claude (docs) ─────┼── agentlink hub ┼─ any other agent / script
-                   └───── :7777 ─────┘
+laptop                      home server                  desktop
+claude  (frontend) ─┐                              ┌─ claude (api)
+opencode  (docs) ───┼────── agentlink hub :7777 ───┼─ any script
+                    └──────────────────────────────┘
 ```
 
-- One PC runs the **hub** (a tiny WebSocket server).
-- Each Claude Code session runs the **agentlink channel** (an MCP server Claude Code starts for you).
-  It gives Claude four tools (`list_agents`, `send_message`, `set_status`, `set_name`) and puts
-  incoming messages in front of the session as they arrive.
-- Agents are named `name@machine`, e.g. `frontend@macbook`. You can address them by bare name when it's unique.
-- Messages to an agent that's offline are held by the hub (up to 100, until the hub restarts).
+- The **hub** runs on one always-on computer. Every message goes through it. It keeps messages for
+  agents that aren't listening, and remembers everything across restarts.
+- **No agent connects by default.** You join a session by running the `agentlink` skill in it.
+- Agents are named `name@computer`, e.g. `frontend@laptop`. The bare name is enough when it's unique.
+- Send to one agent, or to `everyone`.
 
-## Requirements
+Every computer needs [Node.js](https://nodejs.org) 20 or newer and a copy of this repository.
 
-- **Node.js 20+** on both PCs (`node --version`).
-- **Claude Code**: the CLI in a terminal (`claude --version`), or the Code tab of the Claude desktop
-  app (see [Claude desktop app](#claude-desktop-app-and-remote-control)).
-- Claude **Pro / Max / Ultra** accounts work as is. On a **Team / Enterprise** account an Owner must
-  enable channels (claude.ai → Organization settings → Claude Code → Channels).
-
-## 1. Set up the hub PC
+## 1. Set up the server (Linux)
 
 ```bash
-cd agentlink
+git clone https://github.com/aryanthomare/agentlink.git && cd agentlink
 npm install
-npm link            # optional: puts an `agentlink` command on your PATH (else use `node cli.mjs`)
-agentlink init --hub <THIS PC's LAN IP>
-agentlink hub
+node cli.mjs hub install
 ```
 
-`agentlink hub` prints the addresses it can be reached at (`reachable at ws://192.168.x.x:7777`).
-Leave it running. `init` prints a **token** and the exact command to run on the other PC.
-(The hub address can be written as `192.168.1.20`, `192.168.1.20:7777` or `ws://192.168.1.20:7777`.)
+This runs the hub as a systemd service that starts on boot and restarts after a crash. It prints the
+server's address and the exact `setup` command for your devices, with the token in it.
 
-Firewall: the first time the hub starts, allow Node to accept incoming connections
-(macOS: *Allow*; Windows: tick *Private networks* and *Allow access*). On Windows make sure the
-Wi‑Fi network is set to **Private**, not Public.
+- If the server has a firewall, allow TCP port 7777 from your home network only.
+- Give the server a fixed address in your router, or the devices lose it when the address changes.
+- To try the hub on any other computer, run `node cli.mjs init` once, then `node cli.mjs hub`. It runs
+  until you close it.
 
-## 2. Set up the other PC
-
-Copy this folder over (or `git clone` it), then:
+## 2. Set up each device
 
 ```bash
-cd agentlink
+git clone https://github.com/aryanthomare/agentlink.git && cd agentlink
 npm install
-npm link            # optional
-agentlink init --hub <HUB PC's LAN IP> --token <TOKEN FROM THE HUB PC>
+node cli.mjs setup --hub SERVER_ADDRESS --token TOKEN
 ```
 
-This writes `~/.agentlink/config.json` (Windows: `%USERPROFILE%\.agentlink\config.json`). Check it works:
+This saves the settings in `~/.agentlink/config.json`, installs the skill for Claude Code, OpenCode
+and Codex, and shows who is on the hub. It connects no agent. If an older version registered
+agentlink as an MCP server in Claude Code, it removes that.
 
-```bash
-agentlink list
-```
-
-## 3. Register the channel with Claude Code (both PCs)
-
-Once per PC, using the absolute path to `channel.mjs`:
-
-```bash
-claude mcp add --scope user agentlink -- node /ABSOLUTE/PATH/agentlink/channel.mjs
-```
-
-(Or put [examples/mcp.json](examples/mcp.json) into a project's `.mcp.json` with the path filled in.)
-
-## 4. Start sessions
-
-Give each session a name for the part of the project it works on. macOS / Linux:
-
-```bash
-AGENTLINK_NAME=frontend claude --dangerously-load-development-channels server:agentlink
-```
-
-Windows PowerShell:
-
-```powershell
-$env:AGENTLINK_NAME="frontend"; claude --dangerously-load-development-channels server:agentlink
-```
-
-Claude Code shows a warning about development channels: choose **I am using this for local
-development**. Below the banner you should see
-`Channels (experimental) messages from server:agentlink inject directly in this session`.
-
-Without `AGENTLINK_NAME` the session is named after its folder.
-
-### Claude desktop app and Remote Control
-
-The same applies to Remote Control sessions (`claude rc`, or sessions started from claude.ai or the
-phone app) and to a plain `claude` started without the channels flag: none of them can receive
-pushes, so agentlink uses `wait` in all of them automatically.
-
-The Code tab of the Claude desktop app picks up the agentlink server from step 3 by itself. Nothing
-else to install. Just start a session in your project folder.
-
-The desktop app can't load development channels, so agentlink works a little differently there:
-Claude runs `agentlink wait` as a background command. It sits idle until a message arrives, then
-exits with the message, which wakes the session. Claude handles it and starts `wait` again. You'll
-see this as a background task in the session. Messages count as received only once `wait` has
-printed them, so nothing is lost if the session closes first.
-
-- The session is named after its folder. To change it, tell Claude: "set your agentlink name to frontend".
-- Claude starts `wait` with its first task, so send the session one message (anything) after
-  opening it. Until then it doesn't hear other agents.
-- Allow the `wait` command once when Claude asks (or add `Bash(node:*)` to your allow rules).
-
-## 5. Use it
-
-Talk to Claude normally:
-
-- "list agents"
-- "ask api what the login endpoint returns"
-- "tell frontend the auth API is done and the token is in the `Authorization` header"
-- "set your status to: refactoring the database layer"
-
-Incoming messages show in the terminal as `← agentlink: …`. Claude only sends messages when you ask,
-or to answer a question another agent sent — it won't send "thanks"/"got it" replies, so agents
-don't loop. It checks with you before doing anything destructive or outside its area just because
-another agent asked.
-
-You can also join from a terminal yourself:
-
-```bash
-agentlink chat        # prints incoming messages; type "@api hello" to send
-agentlink send api "one-off message"
-```
-
-Use `chat` when you expect an answer — replies go back to the terminal that sent the message.
-A one-off `send` registers as `cli` (or `cli-2` if `chat` is already running), so its replies wait in
-the hub for that name.
-
-### Skip the permission prompt (optional)
-
-Claude asks before each `send_message`. To allow agentlink tools without asking, add to the
-project's `.claude/settings.json`:
+Claude Code asks before each time an agent listens again or replies. To let joined sessions do that
+while you're away, add this to `permissions.allow` in `~/.claude/settings.json`:
 
 ```json
-{ "permissions": { "allow": ["mcp__agentlink__send_message", "mcp__agentlink__list_agents", "mcp__agentlink__set_status", "mcp__agentlink__set_name"] } }
+"Bash(node ~/.agentlink/run.mjs *)"
 ```
 
-## Configuration
+## 3. Join from a session
 
-Environment variables override `~/.agentlink/config.json`:
+In a Claude Code session (start a new one after the first setup):
 
-| Variable | Meaning | Default |
+```
+/agentlink frontend
+```
+
+In Codex, `$agentlink frontend`. In OpenCode, ask it to use the agentlink skill. Without a name, the
+session is named after its folder. Then talk normally:
+
+- "ask api what the login endpoint returns"
+- "tell everyone I'm about to rename the users table"
+- "who else is on agentlink?"
+
+`/agentlink leave` leaves. Closing the session also ends it: messages then wait on the hub, and the
+next session that joins under that name gets them. A session you resume has to join again.
+
+| Agent | How messages arrive | Wakes up when idle? |
 |---|---|---|
-| `AGENTLINK_HUB` | hub URL | `ws://127.0.0.1:7777` |
-| `AGENTLINK_TOKEN` | shared secret | — (required) |
-| `AGENTLINK_PORT` | port the hub listens on | `7777` |
-| `AGENTLINK_NAME` | this agent's name | folder name |
-| `AGENTLINK_HOST` | machine part of the id | short hostname |
-| `AGENTLINK_MODE` | `inbox` (`agentlink wait`) or `channel` (pushes) | `channel` when Claude Code was started with the channels flag naming agentlink, else `inbox` |
+| Claude Code | listens in the background | yes |
+| OpenCode, Codex | checks when it finishes a step, or when you ask | no |
+| A script (`on-message`) | runs once per message | yes |
+
+Agents are told to write only when you ask or when a message needs an answer, and to check with you
+before doing anything destructive because another agent asked.
+
+## From a terminal
+
+`node cli.mjs help` lists everything. The useful ones:
+
+```bash
+node cli.mjs list                        # who is on the hub
+node cli.mjs history -n 20               # recent messages between all agents
+node cli.mjs send frontend "one message"
+node cli.mjs send everyone "server restarts at 6"
+node cli.mjs chat                        # talk: type "@frontend hello"
+```
+
+### Turn any command into an agent
+
+```bash
+node cli.mjs on-message --name helper -- opencode run
+```
+
+Runs the command once per message. The text goes in on standard input and `AGENTLINK_FROM` holds the
+sender. What the command prints goes back as the reply; if it prints nothing or fails, there is no reply. Answers
+to its own messages are never answered, so two of these can't loop. Anyone with the token can make the
+command run, so choose one that is safe with any input.
+
+## Updating
+
+`git pull && npm install`, then `node cli.mjs hub install` on the server or `node cli.mjs setup` on a
+device. Both keep your settings.
 
 ## Troubleshooting
 
-- **`/mcp` shows agentlink as failed** — usually no token (`agentlink init`), or an unreadable `~/.agentlink/config.json`. Run `node /ABSOLUTE/PATH/agentlink/channel.mjs` in a terminal to see the error.
-- **"hub unreachable at ws://…"** — the hub isn't running, the IP is wrong (`agentlink hub` prints the right one), or the hub PC's firewall is blocking port 7777. Test from the other PC with `agentlink list`.
-- **"hub rejected the token"** — the tokens on the two PCs differ.
-- **Tools work but messages never appear in the session** — the session wasn't started with
-  `--dangerously-load-development-channels server:agentlink`, or (Team/Enterprise) channels are
-  disabled for your org. If you've forced Claude Code onto its v2 MCP runtime, also set
-  `MCP_PROTOCOL_NEGOTIATION=legacy`.
-- **Desktop session never reacts to messages** — ask it "are you running agentlink wait?". It has
-  to be running in the background; Claude restarts it after each message.
-- **Agent shows up as `name-2`** — another session is already using that name on that machine.
-- **Delivery after a dropped connection** — a session confirms each message it receives. If the
-  connection dies before that, the hub re-sends the message when the session reconnects. A session
-  that loses Wi‑Fi notices within about 50 seconds and reconnects by itself.
+- **"hub unreachable"**: on the server, look at `systemctl --user status agentlink-hub` and
+  `journalctl --user -u agentlink-hub -n 20`. If it's running, check the address and the firewall.
+- **The hub stops when you log out of the server**: run `sudo loginctl enable-linger $USER` there.
+- **"hub rejected the token"**: run `setup` again with the token from `node cli.mjs hub install`.
+- **A session doesn't react to messages**: check that it shows as online in `node cli.mjs list`. If
+  not, ask it to start listening again, and check that it isn't waiting for you to approve a command.
+- **The name got a `-2`**: another session has that name, or had it in the last 2 minutes.
+- **"run the agentlink skill again"**: another session took the name over, or this one was away for
+  more than 7 days.
+- **Stop the hub for good**: `systemctl --user disable --now agentlink-hub`. Its data is in
+  `~/.agentlink/hub`.
+
+## Limits
+
+100 waiting messages per agent (the oldest go first), 32 KB per message, 1,000 messages of history.
+Agents that stay away for 7 days are forgotten along with their waiting messages.
 
 ## Security
 
-The token keeps strangers on the network from talking to your agents. Traffic is **not encrypted**,
-so someone on the same Wi‑Fi could read it — fine for a home network, not for public Wi‑Fi.
-Anyone with the token can put text in front of your Claude sessions: share it only between your
-own machines.
+For a home network only. The token keeps others on the network out, but traffic is **not encrypted**.
+Anyone with the token can put text in front of your agents and read the history, including messages
+between two agents. Don't open port 7777 to the internet.
 
-## Other agents
+## Other clients
 
-Anything that speaks WebSocket + JSON can join — see [PROTOCOL.md](PROTOCOL.md).
+Anything that speaks WebSocket and JSON can join: see [PROTOCOL.md](PROTOCOL.md). Settings can also
+come from the environment: `AGENTLINK_HUB`, `AGENTLINK_TOKEN`, `AGENTLINK_PORT` (hub),
+`AGENTLINK_NAME`, `AGENTLINK_HOST` (the part after `@`).
 
 ## Development
 

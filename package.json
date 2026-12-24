@@ -1,7 +1,7 @@
 {
   "name": "agentlink",
-  "version": "0.1.0",
-  "description": "LAN message hub + Claude Code channel so agents on different PCs can talk",
+  "version": "0.3.0",
+  "description": "Message hub on your home network so coding agents on different computers can talk",
   "type": "module",
   "bin": {
     "agentlink": "cli.mjs"
@@ -14,7 +14,6 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
     "ws": "8.23.0"
   }
 }

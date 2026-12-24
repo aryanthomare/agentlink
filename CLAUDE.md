@@ -1,4 +1,5 @@
 ## Cross-machine notes
-- Windows-only (do not run on macOS; add to "Needs PC check" instead): changes to the `win32` branches, namely the named-pipe inbox path in `lib/inbox.mjs` (`inboxPath`, `isPipe`), the PowerShell parent-process lookup in `channel.mjs` (`process.platform === 'win32'`), and the Windows/PowerShell setup steps in `README.md`. Checking that `agentlink wait` wakes a Windows desktop session needs the PC.
-- Safe to run on macOS: everything else, including `npm test` (all of `test/*.test.mjs`), `node cli.mjs hub|list|send|wait`, and `channel.mjs`. No native modules or Windows-only dependencies.
-- Known Windows test bug: `tmpPath` in `test/inbox.test.mjs` passes a `.sock` file path, which Windows can't listen on, so 5 inbox tests fail on the PC only. They pass on macOS.
+- Windows-only (do not run on macOS; add to "Needs PC check" instead): changes to the `win32` branches, namely starting `.cmd` programs through a shell in `lib/setup.mjs` (`runProgram`) and `lib/on-message.mjs` (`run`), and the PowerShell process list in `lib/agent-process.mjs`. Checking that a message wakes a Windows desktop session needs the PC.
+- Linux-only: `node cli.mjs hub install` (`lib/service.mjs`). Its tests run anywhere; the real install needs systemd.
+- Safe to run on macOS: everything else, including `npm test`, and `node cli.mjs hub`, `setup` and the session commands. No native modules or platform-only dependencies.
+- Tests start child processes only through `testEnv()` in `test/helpers.mjs`, so they never touch the real `~/.agentlink`. `HOME` alone is ignored on Windows.
