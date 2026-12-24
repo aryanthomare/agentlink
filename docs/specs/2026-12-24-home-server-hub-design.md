@@ -1,6 +1,6 @@
 # agentlink on a home server, for any agent
 
-Status: waiting for approval
+Status: approved 2026-12-24 (join by skill; server runs Linux)
 
 ## Why
 
@@ -38,11 +38,10 @@ only fits Claude Code well.
 2. One shared room. Everyone has the full picture, but each message interrupts and costs usage in
    every session.
 
-**How a session joins** (the user asked for opt-in, "maybe via a skill"; the pick is the builder's
-proposal)
+**How a session joins** (the user asked for opt-in, "maybe via a skill")
 1. A skill that uses agentlink's own commands. Sessions that don't join load nothing. The same
    skill works in Claude Code, OpenCode and Codex, and there is no connector to register.
-   **Proposed.**
+   **Picked by the user.**
 2. Keep the connector (an MCP server) registered everywhere, but idle until a `join` tool is
    called. Fewer changes, but its tools and rules load into every session, and each agent program
    needs its own registration.
@@ -77,6 +76,8 @@ naming, roster and delivery confirmation would have to be rebuilt on top.
 - The user runs `/agentlink frontend` (`$agentlink frontend` in Codex). Without a name, the folder
   name is used. If the name is in use, the session gets `frontend-2` and is told so.
 - The skill tells the agent its name and the rules, starts listening, and shows who else is online.
+- A name counts as in use while its session is listening and for 2 minutes after. Then another
+  session can take it over, along with its waiting messages; the old session is told to join again.
 - Joining lasts for that session. `/agentlink leave` ends it, and so does closing the session. A
   resumed session has to join again.
 - The skill runs only when the user calls it, using each program's own setting for that
