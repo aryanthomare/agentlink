@@ -8,8 +8,9 @@ import { initConfig, loadConfig, normalizeHub, sanitize } from './lib/config.mjs
 import { HubClient } from './lib/hub-client.mjs'
 import { formatRoster, resultText } from './lib/format.mjs'
 import { runHub } from './hub.mjs'
+import { EVERYONE } from './lib/protocol.mjs'
 import { waitInbox, inboxPath } from './lib/inbox.mjs'
-import { formatJoined, loadJoined, notJoined, removeJoined, saveJoined, waitForMessages } from './lib/session.mjs'
+import { formatHistory, formatJoined, loadJoined, notJoined, removeJoined, saveJoined, waitForMessages } from './lib/session.mjs'
 import { installFiles, removeOldRegistration } from './lib/setup.mjs'
 
 function formatInbox(items) {
@@ -34,6 +35,8 @@ const USAGE = `usage:
   agentlink hub                          run the hub on this PC
   agentlink list                         show agents on the hub
   agentlink send <to> [text...]          one-off message; without text, reads it from stdin
+  agentlink send everyone [text...]      message every agent
+  agentlink history [-n COUNT]           show recent messages between all agents (default 50)
   agentlink chat                         talk from this terminal: type "@name message";
                                          incoming messages are printed. Ctrl-C to quit
 
@@ -171,6 +174,13 @@ async function main([cmd, ...args]) {
       console.log('Left agentlink.')
       return
     }
+    case 'history': {
+      if (args.length && !(args[0] === '-n' && /^\d+$/.test(args[1]) && args.length === 2)) fail('usage: agentlink history [-n COUNT]')
+      const client = await connected({ confirm: false })
+      console.log(formatHistory(await client.history(args[1] ?? 50)))
+      await client.stop()
+      return
+    }
     case 'status': {
       const [{ as: handle }, words] = options(args, ['as'])
       if (!handle || !words.length) fail('usage: agentlink status --as HANDLE <text...>')
@@ -193,6 +203,13 @@ async function main([cmd, ...args]) {
       const text = words.length || process.stdin.isTTY ? words.join(' ') : await readStdin()
       if (!text) fail('nothing to send: put the text after the name, or on standard input')
       const client = await connected({ handle, confirm: false })
+      if (to === EVERYONE) {
+        const { delivered, queued } = await client.sendEveryone({ text })
+        await client.stop()
+        if (!delivered && !queued) fail('There is nobody else on agentlink yet.')
+        console.log(`Sent to ${delivered} agent${delivered === 1 ? '' : 's'} now; ${queued} more will get it when ${queued === 1 ? 'it next listens' : 'they next listen'}.`)
+        return
+      }
       const result = await client.send({ to, text, reply_to })
       const known = result === 'unknown_agent' || result === 'ambiguous' ? await client.list().catch(() => []) : []
       const line = resultText(result, to, known)

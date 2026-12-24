@@ -290,3 +290,13 @@ test('join takes name-2 when the name is taken', async () => {
   const second = await started(client(hub.port, { name: 'front', role: 'join', session: 'k2' }))
   assert.equal(second.agentId, 'front-2@m')
 })
+
+test('sendEveryone resolves to counts and history to messages', async () => {
+  const hub = await startHub()
+  const a = await started(client(hub.port, { name: 'a' }))
+  await started(client(hub.port, { name: 'b' }))
+  assert.deepEqual(await a.sendEveryone({ text: 'all' }), { delivered: 1, queued: 0 })
+  assert.equal(await a.send({ to: 'b', text: 'one' }), 'delivered')
+  assert.deepEqual((await a.history(10)).map(m => m.text), ['all', 'one'])
+  await assert.rejects(a.sendEveryone({ text: 'x'.repeat(32769) }), /too large/i)
+})

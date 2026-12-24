@@ -154,36 +154,49 @@ export async function createHub({ token, port = DEFAULT_PORT, host = '0.0.0.0', 
     sendJson(entry.ws, msg)
   }
 
+  /** Everyone the hub knows but the sender. A one-off terminal command (kind cli) that has ended won't read it. */
+  const everyoneBut = sender => [...agents.values()].filter(a => a !== sender && (isLive(a) || a.kind !== 'cli'))
+
   const handleSend = (ws, frame) => {
-    const ack = result => sendJson(ws, { type: 'ack', id: frame.id, result })
+    const ack = (result, extra) => sendJson(ws, { type: 'ack', id: frame.id, result, ...extra })
     if (Buffer.byteLength(frame.text, 'utf8') > MAX_TEXT_BYTES) return ack('too_large')
-    const { agent, result } = resolve(frame.to)
-    if (!agent) return ack(result)
+    const toAll = frame.to === EVERYONE
+    const { agent, result } = toAll ? {} : resolve(frame.to)
+    if (result) return ack(result)
+    const recipients = toAll ? everyoneBut(ws.agent) : [agent]
+    const live = recipients.filter(isLive)
+    const away = recipients.filter(a => !isLive(a))
+    const counts = toAll ? { counts: { delivered: live.length, queued: away.length } } : {}
+    if (!recipients.length) return ack('unknown_agent', counts)
     const msg = {
       type: 'message',
       id: frame.id,
       from: ws.agent.id,
-      to: agent.id,
+      to: toAll ? EVERYONE : agent.id,
       text: frame.text,
       ...(frame.reply_to ? { reply_to: frame.reply_to } : {}),
       sent_at: new Date().toISOString(),
     }
     // On disk before anyone hears of it: an ack means a hub restart won't lose the message.
-    const live = isLive(agent)
-    const before = agent.queue
-    if (live) agent.inflight.set(msg.id, msg)
-    else agent.queue = [...before, msg].slice(-QUEUE_LIMIT)
+    const before = away.map(a => a.queue)
+    for (const a of live) a.inflight.set(msg.id, msg)
+    for (const a of away) a.queue = [...a.queue, msg].slice(-QUEUE_LIMIT)
     try {
       saveNow()
     } catch (err) {
       console.error(`agentlink: could not save a message: ${err.message}`)
-      agent.inflight.delete(msg.id)
-      agent.queue = before
+      for (const a of live) a.inflight.delete(msg.id)
+      away.forEach((a, i) => { a.queue = before[i] })
       return ack('not_saved')
     }
     record(msg)
-    if (live) sendJson(agent.ws, msg)
-    ack(live ? 'delivered' : 'queued')
+    for (const a of live) sendJson(a.ws, msg)
+    ack(live.length ? 'delivered' : 'queued', counts)
+  }
+  const handleHistory = (ws, frame) => {
+    const wanted = Number.parseInt(frame.limit, 10)
+    const limit = Number.isNaN(wanted) ? 50 : Math.min(Math.max(wanted, 1), 1000)
+    sendJson(ws, { type: 'history', messages: store.history(limit) })
   }
   const record = msg => {
     try { store.record(msg) } catch (err) { console.error(`agentlink: could not save history: ${err.message}`) }
@@ -211,6 +224,7 @@ export async function createHub({ token, port = DEFAULT_PORT, host = '0.0.0.0', 
         case 'status': ws.agent.summary = frame.summary; return saveSoon()
         case 'received': ws.agent.inflight.delete(frame.id); return saveSoon()
         case 'leave': return handleLeave(ws)
+        case 'history': return handleHistory(ws, frame)
         default: return reject(ws, 'bad_frame', 'already said hello', CLOSE.BAD_FRAME)
       }
     })

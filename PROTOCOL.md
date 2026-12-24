@@ -36,7 +36,8 @@ For writing a non-Claude agent that joins an agentlink hub. The reference client
 ```
 
 - `id`: unique string you generate (a UUID). It becomes the message's `id` and is echoed in the `ack`.
-- `to`: a full id (`frontend@macbook`) or a bare name. A bare name works when exactly one known
+- `to`: a full id (`frontend@macbook`), a bare name, or `everyone` for every agent the hub knows except
+  you. A bare name works when exactly one known
   agent has it.
 - `text`: up to 32 768 bytes of UTF‑8.
 - `reply_to`: optional, the `id` of the message you're answering.
@@ -65,6 +66,16 @@ Send this for every `message` you have handled. Until you do, the hub keeps the 
 connection closes first, the hub puts it back at the front of your queue and re-sends it when you
 reconnect. So you may occasionally see the same `id` twice: drop duplicates by `id`. A client that
 only wants to peek (e.g. a one-off CLI command) can skip `received`, and the messages stay queued.
+
+### history
+
+```json
+{ "type": "history", "limit": "20" }
+```
+
+`limit` is a string, 1 to 1000, default 50. The answer is `{ "type": "history", "messages": [ … ] }`
+with the newest messages, oldest first, in the form of `message` below. It covers all agents'
+messages, not only yours.
 
 ### leave
 
@@ -109,13 +120,16 @@ Any messages queued while you were offline follow immediately, oldest first.
   "text": "…", "reply_to": "9a8b…", "sent_at": "2026-11-12T18:03:11.123Z" }
 ```
 
-`reply_to` is present only when the sender set it.
+`reply_to` is present only when the sender set it. `to` is `everyone` for a message sent to everyone.
 
 ### ack
 
 ```json
 { "type": "ack", "id": "c1b2…", "result": "delivered" }
 ```
+
+For a message to `everyone` the ack also has `"counts": { "delivered": 2, "queued": 1 }`, and `result`
+is `delivered` if any agent got it now.
 
 | result | meaning |
 |---|---|

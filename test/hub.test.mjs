@@ -341,3 +341,81 @@ test('an unknown role or a role without a key is a bad frame', async () => {
   assert.equal((await refused('boss', 'k1')).code, 'bad_frame')
   assert.equal((await refused('join', undefined)).code, 'bad_frame')
 })
+
+// --- everyone and history ---------------------------------------------------------------
+const everyone = async (c, id) => {
+  c.sendFrame({ type: 'send', id, to: 'everyone', text: `${id} for all` })
+  return c.next('ack')
+}
+const history = async (c, limit) => {
+  c.sendFrame({ type: 'history', ...(limit === undefined ? {} : { limit }) })
+  return (await c.next('history')).messages
+}
+
+test('everyone reaches live and offline agents but not the sender', async () => {
+  const sender = await join({ name: 'sender' })
+  const live = await join({ name: 'live' })
+  await joinAs('k1')
+  assert.deepEqual(await everyone(sender, 'e1'), { type: 'ack', id: 'e1', result: 'delivered', counts: { delivered: 1, queued: 1 } })
+  const got = await live.next('message')
+  assert.deepEqual([got.id, got.from, got.to, got.text], ['e1', 'sender@test', 'everyone', 'e1 for all'])
+  assert.equal((await (await as('wait')).next('message')).to, 'everyone')
+  await sleep(30)
+  assert.equal(sender.buffer.length, 0)
+})
+
+test('each agent confirms its own copy of a message to everyone', async () => {
+  const sender = await join({ name: 'sender' })
+  const a = await join({ name: 'a' })
+  const b = await join({ name: 'b' })
+  await everyone(sender, 'e1')
+  await a.next('message')
+  a.sendFrame({ type: 'received', id: 'e1' })
+  await rosterIds(a)
+  await b.next('message')
+  await a.close()
+  await b.close()
+  const a2 = await join({ name: 'a' })
+  assert.equal((await (await join({ name: 'b' })).next('message')).id, 'e1')
+  assert.equal(a2.buffer.length, 0)
+})
+
+test('everyone skips offline cli entries and queues when nobody is live', async () => {
+  const sender = await join({ name: 'sender' })
+  await (await join({ name: 'cli', kind: 'cli' })).close()
+  await joinAs('k1')
+  await sleep(30)
+  const ack = await everyone(sender, 'e1')
+  assert.deepEqual([ack.result, ack.counts], ['queued', { delivered: 0, queued: 1 }])
+})
+
+test('with nobody else there, everyone says so', async () => {
+  const ack = await everyone(await join({ name: 'sender' }), 'e1')
+  assert.deepEqual([ack.result, ack.counts], ['unknown_agent', { delivered: 0, queued: 0 }])
+})
+
+test('history lists direct and everyone messages once, oldest first', async () => {
+  const sender = await join({ name: 'sender' })
+  await join({ name: 'a' })
+  await join({ name: 'b' })
+  sender.sendFrame({ type: 'send', id: 'd1', to: 'a', text: 'direct' })
+  await sender.next('ack')
+  await everyone(sender, 'e1')
+  sender.sendFrame({ type: 'send', id: 'u1', to: 'ghost', text: 'never sent' })
+  await sender.next('ack')
+  const messages = await history(sender)
+  assert.deepEqual(messages.map(m => [m.id, m.from, m.to, m.text]), [['d1', 'sender@test', 'a@test', 'direct'], ['e1', 'sender@test', 'everyone', 'e1 for all']])
+  assert.ok(messages.every(m => !Number.isNaN(Date.parse(m.sent_at))))
+})
+
+test('history limit is clamped', async () => {
+  const sender = await join({ name: 'sender' })
+  await join({ name: 'a' })
+  for (let i = 0; i < 60; i++) sender.sendFrame({ type: 'send', id: `m${i}`, to: 'a', text: 'x' })
+  for (let i = 0; i < 60; i++) await sender.next('ack')
+  assert.equal((await history(sender)).length, 50)
+  assert.equal((await history(sender, '5')).at(-1).id, 'm59')
+  assert.equal((await history(sender, '0')).length, 1)
+  assert.equal((await history(sender, 'abc')).length, 50)
+  assert.equal((await history(sender, '99999')).length, 60)
+})
