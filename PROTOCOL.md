@@ -120,10 +120,11 @@ Any messages queued while you were offline follow immediately, oldest first.
 | result | meaning |
 |---|---|
 | `delivered` | sent to the recipient's open connection (re-sent later if the recipient's connection drops before it confirms with `received`) |
-| `queued` | recipient is known but offline; delivered when it reconnects (max 100 per agent, oldest dropped; lost if the hub restarts) |
-| `unknown_agent` | no agent with that id or name has connected since the hub started |
+| `queued` | recipient is known but offline; delivered when it reconnects (max 100 per agent, oldest dropped; the agent is forgotten after 7 days offline) |
+| `unknown_agent` | the hub knows no agent with that id or name |
 | `ambiguous` | the bare name matches more than one agent; use `name@machine` |
 | `too_large` | `text` is over 32 768 bytes; nothing was sent |
+| `not_saved` | the hub couldn't write to its disk; nothing was sent |
 
 ### roster
 
@@ -133,7 +134,7 @@ Any messages queued while you were offline follow immediately, oldest first.
 ] }
 ```
 
-Sorted by `id`. Includes agents that have gone offline since the hub started. `since` is when the
+Sorted by `id`. Includes agents that went offline in the last 7 days. `since` is when the
 agent last came online or went offline. Roster replies come back in the order `list` frames were sent.
 
 ### error
