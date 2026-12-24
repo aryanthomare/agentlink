@@ -70,3 +70,12 @@ test('normalizes a bare hub address', () => {
   assert.equal(hub('ws://h:1'), 'ws://h:1')
   assert.equal(hub(' ws://10.0.0.2:7777/ '), 'ws://10.0.0.2:7777/')
 })
+
+test('initConfig makes a token when the file has none', () => {
+  const home = freshHome()
+  writeFile(home, { hub: 'ws://h:1' })
+  const { token } = initConfig({ home })
+  assert.ok(token.length >= 32)
+  assert.equal(loadConfig({ env: {}, home, cwd: '/x/y', hostname: 'h' }).token, token)
+  assert.equal(loadConfig({ env: {}, home, cwd: '/x/y', hostname: 'h' }).hub, 'ws://h:1')
+})

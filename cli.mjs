@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 // agentlink CLI: set up config, run the hub, and send/list/listen from a terminal.
 import { randomUUID } from 'node:crypto'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { initConfig, loadConfig, normalizeHub, sanitize } from './lib/config.mjs'
 import { HubClient } from './lib/hub-client.mjs'
 import { formatRoster, resultText } from './lib/format.mjs'
-import { runHub } from './hub.mjs'
-import { EVERYONE } from './lib/protocol.mjs'
+import { lanUrls, runHub } from './hub.mjs'
+import { DEFAULT_PORT, EVERYONE } from './lib/protocol.mjs'
 import { runOnMessage } from './lib/on-message.mjs'
 import { waitInbox, inboxPath } from './lib/inbox.mjs'
 import { formatHistory, formatJoined, loadJoined, notJoined, removeJoined, saveJoined, waitForMessages } from './lib/session.mjs'
-import { installFiles, removeOldRegistration } from './lib/setup.mjs'
+import { installService } from './lib/service.mjs'
+import { installFiles, removeOldRegistration, runProgram } from './lib/setup.mjs'
 
 function formatInbox(items) {
   const out = []
@@ -34,6 +35,7 @@ const USAGE = `usage:
                                          prepare this computer: save the settings and
                                          install the skill. Connects no agent.
   agentlink hub                          run the hub on this PC
+  agentlink hub install                  keep the hub running on a Linux server (systemd)
   agentlink list                         show agents on the hub
   agentlink send <to> [text...]          one-off message; without text, reads it from stdin
   agentlink send everyone [text...]      message every agent
@@ -97,11 +99,11 @@ function newClient({ handle, ...opts } = {}) {
   return client
 }
 
-async function connected(opts) {
+async function connected(opts, hint = 'is the hub running, and is the IP/port right?') {
   const client = newClient(opts)
   const timeoutMs = Number(process.env.AGENTLINK_CONNECT_TIMEOUT_MS) || 5000
   await new Promise(resolve => {
-    const timer = setTimeout(() => fail(`hub unreachable at ${client.url} (is the hub running, and is the IP/port right?)`), timeoutMs)
+    const timer = setTimeout(() => fail(`hub unreachable at ${client.url} (${hint})`), timeoutMs)
     client.once('welcome', () => { clearTimeout(timer); resolve() })
     client.once('fatal', err => fail(err.message))
     client.start()
@@ -152,9 +154,27 @@ async function main([cmd, ...args]) {
       console.log('\nClaude Code asks before each reply unless you allow it. To allow it, add this to permissions.allow in ~/.claude/settings.json:\n  "Bash(node ~/.agentlink/run.mjs *)"')
       return
     }
-    case 'hub':
-      await runHub()
+    case 'hub': {
+      if (!args.length) return void await runHub()
+      if (args.join(' ') !== 'install') fail('usage: agentlink hub [install]')
+      const lines = await installService({
+        platform: process.platform,
+        home: homedir(),
+        user: userInfo().username,
+        run: runProgram,
+        node: process.execPath,
+        cli: fileURLToPath(import.meta.url),
+        prepare: () => initConfig({ hub: `ws://127.0.0.1:${loadConfig({ requireToken: false }).port}` }),
+      })
+      for (const line of lines) console.log(line)
+      const { token, port } = config()
+      const client = await connected({ confirm: false }, 'it did not start; see: journalctl --user -u agentlink-hub -n 20')
+      await client.stop()
+      const addresses = lanUrls(port).map(url => url.replace('ws://', '').replace(`:${DEFAULT_PORT}`, ''))
+      console.log(`The hub is running. Its addresses: ${addresses.join(', ')}`)
+      console.log(`\nOn each device, in a copy of agentlink, run (with the address on your home network):\n  node cli.mjs setup --hub ${addresses[0] ?? 'ADDRESS'} --token ${token}`)
       return
+    }
     case 'join': {
       const [opts, rest] = options(args, ['name', 'kind'])
       if (rest.length) fail('usage: agentlink join [--name N] [--kind K]')
