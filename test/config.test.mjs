@@ -3,13 +3,23 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { loadConfig, initConfig } from '../lib/config.mjs'
+import { testEnv } from './helpers.mjs'
 
 const freshHome = () => mkdtempSync(join(tmpdir(), 'agentlink-home-'))
 const writeFile = (home, obj) => {
   mkdirSync(join(home, '.agentlink'), { recursive: true })
   writeFileSync(join(home, '.agentlink', 'config.json'), JSON.stringify(obj))
 }
+
+test('child processes in tests get a temporary home', () => {
+  const home = env => execFileSync(process.execPath, ['-p', 'os.homedir()'], { env, encoding: 'utf8' }).trim()
+  assert.ok(home(testEnv()).startsWith(tmpdir()))
+  const chosen = freshHome()
+  assert.equal(home(testEnv({ HOME: chosen, X: '1' })), chosen)
+  assert.equal(testEnv({ X: '1' }).X, '1')
+})
 
 test('defaults name to folder and machine to short hostname', () => {
   const home = freshHome()
@@ -46,7 +56,7 @@ test('initConfig creates once', () => {
   const first = initConfig({ home })
   assert.equal(first.created, true)
   assert.ok(first.token.length >= 32)
-  assert.equal(statSync(first.path).mode & 0o777, 0o600)
+  if (process.platform !== 'win32') assert.equal(statSync(first.path).mode & 0o777, 0o600) // Windows has no such modes
   const second = initConfig({ home })
   assert.equal(second.created, false)
   assert.equal(second.token, first.token)

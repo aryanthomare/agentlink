@@ -8,11 +8,12 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHub } from '../hub.mjs'
 import { HubClient } from '../lib/hub-client.mjs'
+import { testEnv } from './helpers.mjs'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'cli.mjs')
 const run = (args, env) =>
   new Promise(resolve => {
-    execFile(process.execPath, [CLI, ...args], { env: { PATH: process.env.PATH, ...env } }, (err, stdout, stderr) =>
+    execFile(process.execPath, [CLI, ...args], { env: testEnv(env) }, (err, stdout, stderr) =>
       resolve({ code: err ? err.code : 0, stdout, stderr }),
     )
   })
@@ -25,7 +26,7 @@ test('send and list via CLI', async t => {
   web.start()
   await welcomed
 
-  const env = { AGENTLINK_TOKEN: 'tok', AGENTLINK_HUB: `ws://127.0.0.1:${hub.port}`, HOME: mkdtempSync(join(tmpdir(), 'al-')) }
+  const env = { AGENTLINK_TOKEN: 'tok', AGENTLINK_HUB: `ws://127.0.0.1:${hub.port}` }
   const got = once(web, 'message')
   const sent = await run(['send', 'web', 'hello', 'from', 'cli'], env)
   assert.equal(sent.code, 0, sent.stderr)
@@ -58,7 +59,7 @@ test('chat sends typed lines and prints replies', async t => {
   const welcomed = once(web, 'welcome')
   web.start()
   await welcomed
-  const env = { PATH: process.env.PATH, AGENTLINK_TOKEN: 'tok', AGENTLINK_HUB: `ws://127.0.0.1:${hub.port}`, HOME: mkdtempSync(join(tmpdir(), 'al-')) }
+  const env = testEnv({ AGENTLINK_TOKEN: 'tok', AGENTLINK_HUB: `ws://127.0.0.1:${hub.port}` })
   const chat = spawn(process.execPath, [CLI, 'chat'], { env })
   t.after(async () => { chat.kill(); await web.stop(); await hub.close() })
   let out = ''

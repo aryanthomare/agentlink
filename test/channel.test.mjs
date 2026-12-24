@@ -10,6 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { toChannelNotification, buildInstructions, formatRoster, useInbox } from '../channel.mjs'
 import { createHub } from '../hub.mjs'
 import { HubClient } from '../lib/hub-client.mjs'
+import { testEnv } from './helpers.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -66,15 +67,13 @@ test('end-to-end over stdio', async t => {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(ROOT, 'channel.mjs')],
-    env: {
-      PATH: process.env.PATH,
-      HOME: mkdtempSync(join(tmpdir(), 'agentlink-home-')),
+    env: testEnv({
       AGENTLINK_TOKEN: 'tok',
       AGENTLINK_HUB: `ws://127.0.0.1:${hub.port}`,
       AGENTLINK_NAME: 'web',
       AGENTLINK_HOST: 'mac',
       AGENTLINK_MODE: 'channel',
-    },
+    }),
     stderr: 'pipe',
   })
   const client = new Client({ name: 'test', version: '0.0.0' })
@@ -130,7 +129,7 @@ test('does not push messages before Claude Code initializes, and keeps them queu
   t.after(() => peer.stop())
   assert.equal(await peer.send({ to: 'web', text: 'early' }), 'queued')
 
-  const env = { PATH: process.env.PATH, HOME: mkdtempSync(join(tmpdir(), 'al-')), AGENTLINK_TOKEN: 'tok', AGENTLINK_HUB: url, AGENTLINK_NAME: 'web', AGENTLINK_HOST: 'mac', AGENTLINK_MODE: 'channel' }
+  const env = testEnv({ AGENTLINK_TOKEN: 'tok', AGENTLINK_HUB: url, AGENTLINK_NAME: 'web', AGENTLINK_HOST: 'mac', AGENTLINK_MODE: 'channel' })
   const child = spawn(process.execPath, [join(ROOT, 'channel.mjs')], { env, stdio: ['pipe', 'pipe', 'ignore'] })
   let stdout = ''
   child.stdout.on('data', d => { stdout += d })
@@ -153,7 +152,7 @@ test('does not push messages before Claude Code initializes, and keeps them queu
 // --- desktop (inbox) mode -------------------------------------------------------------
 const { execFile } = await import('node:child_process')
 const runWait = (id, home) => new Promise(resolve => {
-  execFile(process.execPath, [join(ROOT, 'cli.mjs'), 'wait', id], { timeout: 10000, env: { PATH: process.env.PATH, HOME: home } }, (err, stdout, stderr) =>
+  execFile(process.execPath, [join(ROOT, 'cli.mjs'), 'wait', id], { timeout: 10000, env: testEnv({ HOME: home }) }, (err, stdout, stderr) =>
     resolve({ code: err ? err.code ?? 'killed' : 0, stdout, stderr }))
 })
 
@@ -161,7 +160,7 @@ async function desktopChannel(t, url, home) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(ROOT, 'channel.mjs')],
-    env: { PATH: process.env.PATH, HOME: home, AGENTLINK_TOKEN: 'tok', AGENTLINK_HUB: url, AGENTLINK_NAME: 'web', AGENTLINK_HOST: 'mac', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' },
+    env: testEnv({ HOME: home, AGENTLINK_TOKEN: 'tok', AGENTLINK_HUB: url, AGENTLINK_NAME: 'web', AGENTLINK_HOST: 'mac', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }),
     stderr: 'pipe',
   })
   const client = new Client({ name: 'test', version: '0.0.0' })
@@ -247,7 +246,7 @@ test('set_name renames the session on the hub', async t => {
 })
 
 test('wait without an inbox path prints usage', async () => {
-  const out = await new Promise(resolve => execFile(process.execPath, [join(ROOT, 'cli.mjs'), 'wait'], (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stderr })))
+  const out = await new Promise(resolve => execFile(process.execPath, [join(ROOT, 'cli.mjs'), 'wait'], { env: testEnv() }, (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stderr })))
   assert.equal(out.code, 1)
   assert.match(out.stderr, /usage: agentlink wait/)
 })

@@ -1,5 +1,15 @@
-// Test-only helpers: raw WebSocket connections to a hub with buffered frames.
+// Test-only helpers: a safe environment for child processes, and raw WebSocket connections to a hub.
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import WebSocket from 'ws'
+
+/** Environment for a child process. Windows ignores HOME, so without USERPROFILE a test would write to the real home. */
+export function testEnv(extra = {}) {
+  const home = extra.HOME ?? mkdtempSync(join(tmpdir(), 'al-home-'))
+  const { PATH, SystemRoot } = process.env
+  return { PATH, ...(SystemRoot ? { SystemRoot } : {}), ...extra, HOME: home, USERPROFILE: home }
+}
 
 /** Open a raw connection. `next(type?)` resolves with the next buffered frame (of that type). */
 export function open(port) {
