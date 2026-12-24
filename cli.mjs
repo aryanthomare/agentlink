@@ -9,6 +9,7 @@ import { HubClient } from './lib/hub-client.mjs'
 import { formatRoster, resultText } from './lib/format.mjs'
 import { runHub } from './hub.mjs'
 import { EVERYONE } from './lib/protocol.mjs'
+import { runOnMessage } from './lib/on-message.mjs'
 import { waitInbox, inboxPath } from './lib/inbox.mjs'
 import { formatHistory, formatJoined, loadJoined, notJoined, removeJoined, saveJoined, waitForMessages } from './lib/session.mjs'
 import { installFiles, removeOldRegistration } from './lib/setup.mjs'
@@ -39,6 +40,9 @@ const USAGE = `usage:
   agentlink history [-n COUNT]           show recent messages between all agents (default 50)
   agentlink chat                         talk from this terminal: type "@name message";
                                          incoming messages are printed. Ctrl-C to quit
+  agentlink on-message [--name N] -- COMMAND [ARGS...]
+                                         run COMMAND for each message: the text goes in on
+                                         stdin, what it prints is sent back as the reply
 
 for an agent session (the agentlink skill runs these):
   agentlink join [--name N] [--kind K]   join as an agent; prints a handle for the commands below
@@ -172,6 +176,20 @@ async function main([cmd, ...args]) {
       await client.leave()
       removeJoined(homedir(), handle)
       console.log('Left agentlink.')
+      return
+    }
+    case 'on-message': {
+      const split = args.indexOf('--')
+      const command = args.slice(split + 1)
+      if (split === -1 || !command.length) fail('usage: agentlink on-message [--name N] -- COMMAND [ARGS...]')
+      const [opts, rest] = options(args.slice(0, split), ['name'])
+      if (rest.length) fail('usage: agentlink on-message [--name N] -- COMMAND [ARGS...]')
+      const client = newClient({ name: sanitize(opts.name, config().name), kind: 'script', confirm: 'manual' })
+      client.on('welcome', id => console.error(`listening as ${id}. Ctrl-C to quit.`))
+      client.on('disconnected', () => console.error('hub disconnected, reconnecting…'))
+      client.once('fatal', err => fail(err.message))
+      runOnMessage({ client, command })
+      client.start()
       return
     }
     case 'history': {
