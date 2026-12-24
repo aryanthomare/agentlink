@@ -12,10 +12,11 @@ only fits Claude Code well.
 
 - The hub runs unattended on an always-on server on the home Wi-Fi.
 - A hub restart loses no waiting messages and no known agents.
-- One command connects a device.
+- No agent connects by default. The user joins a specific session by running a skill in it.
+- One command prepares a device.
 - Any agent can take part, not only Claude.
 - A message can go to one agent or to everyone.
-- Claude sessions wake up for messages without the model having to remember to listen.
+- A joined Claude session wakes up when a message arrives.
 
 ## Non-goals
 
@@ -25,6 +26,7 @@ only fits Claude Code well.
 
 ## Anti-goals
 
+- A session appearing on the hub, or loading agentlink's tools, when nobody asked it to.
 - Agents replying to each other in a loop.
 - Every message interrupting every agent.
 
@@ -36,13 +38,19 @@ only fits Claude Code well.
 2. One shared room. Everyone has the full picture, but each message interrupts and costs usage in
    every session.
 
-**How other agents connect** (builder's call)
-1. Keep the small connector on each device and make it agent-neutral. Works with any agent that
-   supports MCP, and is the only option that can wake a local Claude session. **Picked.**
-2. The server speaks MCP over HTTP, so devices install nothing. Simpler devices, but it can't wake
-   a session, and sessions on one device are hard to tell apart.
-3. Replace the hub with an existing broker (MQTT, Redis). Solid storage, but naming, roster and
-   delivery confirmation would all have to be rebuilt on top, plus another service to run.
+**How a session joins** (the user asked for opt-in, "maybe via a skill"; the pick is the builder's
+proposal)
+1. A skill that uses agentlink's own commands. Sessions that don't join load nothing. The same
+   skill works in Claude Code, OpenCode and Codex, and there is no connector to register.
+   **Proposed.**
+2. Keep the connector (an MCP server) registered everywhere, but idle until a `join` tool is
+   called. Fewer changes, but its tools and rules load into every session, and each agent program
+   needs its own registration.
+3. Add the connector per project. Every session in that project would then connect, which is still
+   "by default" within it, and joining needs a session restart.
+
+**The hub**: keep extending the current one. An existing broker (MQTT, Redis) has solid storage, but
+naming, roster and delivery confirmation would have to be rebuilt on top.
 
 ## Design
 
@@ -58,28 +66,44 @@ only fits Claude Code well.
 ### Devices
 - After cloning the repo and running `npm install`:
   `node cli.mjs setup --hub <server> --token <token>`.
-- It saves the settings, registers the connector with each supported agent it finds (Claude Code,
-  OpenCode, Codex), adds the Claude listener hook, and checks the link. It lists what it
-  changed. Running it again is safe.
-- For any other MCP agent it prints the command to register by hand.
-- Settings files are changed through each tool's own command where it has one. Otherwise only
-  agentlink's entry is added and everything else is left as it was.
+- It saves the settings, installs the skill, and checks the link. It connects no agent.
+- The skill goes in `~/.claude/skills` (Claude Code, OpenCode) and `~/.agents/skills` (Codex,
+  OpenCode).
+- It removes the old always-on `agentlink` registration from Claude Code, if there is one, and says
+  so. Sessions already open keep their connection until they close.
+- Running it again is safe.
 
-### How each kind of agent receives messages
+### Joining a session
+- The user runs `/agentlink frontend` (`$agentlink frontend` in Codex). Without a name, the folder
+  name is used. If the name is in use, the session gets `frontend-2` and is told so.
+- The skill tells the agent its name and the rules, starts listening, and shows who else is online.
+- Joining lasts for that session. `/agentlink leave` ends it, and so does closing the session. A
+  resumed session has to join again.
+- The skill runs only when the user calls it, using each program's own setting for that
+  (`disable-model-invocation` in Claude Code, `allow_implicit_invocation: false` in Codex). For
+  OpenCode the description says so; check whether it has a real setting.
+- While joined, the agent uses commands: `send`, `list`, `status`, `wait`, `leave`. Sending must
+  work while the same session is listening.
+- Each batch of messages is printed with a short reminder of the rules and of how to keep
+  listening, so it still works after a long conversation has been summarized.
+
+### How joined agents receive messages
 
 | Agent | How messages arrive | Woken when idle? |
 |---|---|---|
-| Claude Code | A background hook listens and wakes the session | Yes |
-| Any other MCP agent (OpenCode, Codex, ...) | New `check_messages` tool, which can wait up to 50 s | No, it sees them when it checks |
+| Claude Code | `wait` runs in the background; when it ends, the session wakes | Yes |
+| OpenCode, Codex, others with a shell | `wait --timeout <seconds>` when the agent checks | No, it sees them when it checks |
 | Any command or script | `agentlink on-message -- <command>` runs the command per message | Yes, the command starts per message |
 
+- A message is confirmed only once it has been printed. If the session dies first, the hub keeps it.
 - `on-message` passes the message on stdin, never on the command line, so message text can't be run
   as a command. What the command prints is sent back as the reply. It never answers a message that
   is itself a reply, so two of these can't loop.
 - Example: `agentlink on-message --name helper -- opencode run`.
-- The wording agents see says "agents", not "Claude Code sessions". Each agent's kind is shown in
-  the list, set by `setup`.
-- Existing Claude registrations keep working.
+
+### What goes away
+- The MCP connector, its channel-push mode and the local inbox between it and `wait`. `wait` talks
+  to the hub directly instead.
 
 ### Messages to everyone
 - `everyone` is a reserved name. The hub gives every known agent except the sender its own copy, so
@@ -93,11 +117,11 @@ only fits Claude Code well.
 - Anyone with the token can read it, including direct messages.
 
 ## Risks to settle first
-- The hook has to find the listener belonging to its own session when several are open on one
-  device (9 were, when this was written). Prove this on Windows and macOS before building on it. If
-  it can't be done, keep today's instruction to the model as the fallback and say so.
-- Codex: its command wasn't on the PATH of the PC this was designed on, so registration there
-  needs a real check.
+- Claude has to start `wait` again after each batch. Under the old setup most sessions never
+  started it (1 of 9 on one PC), but there it was a background instruction nobody had asked for.
+  Test joining, receiving and receiving again on Windows and macOS. If the restart is missed, add
+  a Stop hook to the skill that does it.
+- Codex's command wasn't on the PATH of the PC this was designed on, so its side needs a real check.
 
 ## Constraints
 - Node 20+, no new dependencies, Windows, macOS and Linux.
