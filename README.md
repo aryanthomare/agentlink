@@ -104,6 +104,26 @@ sender. What the command prints goes back as the reply; if it prints nothing or 
 to its own messages are never answered, so two of these can't loop. Anyone with the token can make the
 command run, so choose one that is safe with any input.
 
+## Run the hub in Docker
+
+Instead of `hub install`, for a hub that updates itself (Intel and AMD servers). It needs Docker with Compose and your user ID to
+be 1000 (check with `id -u`; if not, set `AGENTLINK_USER=ID:GROUP` in `deploy/.env`). In your copy on the server:
+
+```bash
+node cli.mjs init                                       # makes the token; keeps one you already have
+systemctl --user disable --now agentlink-hub            # only if you used hub install before
+cd deploy && docker compose up -d
+```
+
+Every change merged into `main` is tested and published by GitHub. The updater looks for it every 5 minutes, installs it,
+and goes back to the last version if it doesn't start. The token, waiting messages and history stay in
+`~/.agentlink`. Only the hub updates itself: update devices as below.
+
+- What the updater did: `docker compose logs updater`. The hub: `docker compose logs hub`.
+- Check for a new version now: `docker compose exec updater sh /deploy/update.sh now`.
+- `compose.yaml` and `update.sh` don't update themselves: run `git pull && docker compose up -d --force-recreate updater`.
+- Back to the service: `docker compose down`, then `node cli.mjs hub install`.
+
 ## Updating
 
 `git pull && npm install`, then `node cli.mjs hub install` on the server or `node cli.mjs setup` on a
